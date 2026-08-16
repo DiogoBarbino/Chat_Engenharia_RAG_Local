@@ -1,0 +1,10 @@
+# Ignorar ambiente virtual e arquivos de configuração
+.venv/
+.env
+
+# Ignorar todo o conteúdo da pasta documentos
+documentos/*
+
+#Arquivos do qdrand_db
+qdrant_storage
+qdrant_storage/*
