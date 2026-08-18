@@ -62,7 +62,7 @@ def extract_pdf_content(pdf_path: str) -> List[Dict]:
 def build_vector_database(
     docs_dir: str = "./documentos",
     db_path: str = "./qdrant_storage",
-    collection_name: str = "projetos_docs",
+    collection_name: str = "project_docs",
     ollama_base_url: str = "http://localhost:11434",
     embedding_model: str = "bge-m3"
 ):

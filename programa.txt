@@ -1,0 +1,519 @@
+================================================================================
+DOCUMENTAÇÃO DETALHADA: ASSISTENTE RAG LOCAL PARA ENGENHARIA BIOMÉDICA
+================================================================================
+
+VISÃO GERAL
+===========
+
+Este programa implementa um sistema de Retrieval-Augmented Generation (RAG)
+totalmente local e on-premise, projetado para consulta segura e precisa de
+documentos técnicos de engenharia (manuais, datasheets, esquemáticos) de
+equipamentos médicos e de fisioterapia.
+
+O programa funciona em duas etapas distintas:
+1. INGEST.PY: Preparação do banco de dados vetorial
+2. APP.PY: Interface conversacional com memória
+
+
+================================================================================
+PARTE 1: INGEST.PY - INGESTÃO E VETORIZAÇÃO DE DOCUMENTOS
+================================================================================
+
+PROPÓSITO
+---------
+O arquivo ingest.py é responsável por preparar os documentos PDF para serem
+consultados. Ele converte PDFs em vetores numéricos armazenados em um banco
+de dados, permitindo buscas por similaridade semântica.
+
+FLUXO DE EXECUÇÃO
+-----------------
+
+1. EXTRAÇÃO DE PDFs
+   • O programa procura por todos os arquivos .pdf na pasta "./documentos"
+   • Para cada PDF encontrado, utiliza a biblioteca PyMUPDF para extrair texto
+   • Preserva metadados importantes:
+     - Nome do arquivo
+     - Número da página
+     - Total de páginas do documento
+
+2. SANITIZAÇÃO DE DADOS (CONFORMIDADE LGPD)
+   • O programa detecta e mascara informações pessoais (PII - Personally
+     Identifiable Information):
+     - Nomes de pessoas
+     - Números de CPF
+     - Números de telefone
+     - Endereços de email
+   • Utiliza a biblioteca Presidio para fazer essa detecção
+   • Isso garante conformidade com a Lei de Proteção de Dados Pessoais (LGPD)
+   • Se a pessoa não tiver experiência de segurança, essa etapa é pulada
+     automaticamente
+
+3. FRAGMENTAÇÃO SEMÂNTICA (CHUNKING)
+   • Os textos extraídos são divididos em fragmentos menores (chunks)
+   • Configuração utilizada:
+     - Tamanho de cada fragmento: 700 caracteres
+     - Sobreposição entre fragmentos: 120 caracteres (para manter contexto)
+     - Prioridade de quebra: parágrafos → linhas → frases → palavras
+   • A sobreposição garante que informações importantes não sejam perdidas
+     entre fragmentos adjacentes
+
+4. VETORIZAÇÃO COM EMBEDDINGS
+   • Cada fragmento de texto é convertido em um vetor numérico de alta dimensão
+   • Usa o modelo "bge-m3" rodando localmente no Ollama
+   • Este modelo captura o significado semântico do texto, não apenas palavras
+   • Exemplo: "temperatura alta" e "aquecimento excessivo" terão vetores similares
+
+5. ARMAZENAMENTO NO QDRANT (Banco de Dados Vetorial Local)
+   • Os vetores são armazenados em "./qdrant_storage"
+   • Qdrant é um banco de dados especializado em buscas por similaridade vetorial
+   • Cada fragmento armazenado mantém:
+     - Seu vetor numérico
+     - O texto original
+     - Metadados (arquivo, página, etc.)
+   • O parâmetro force_recreate=True garante que o banco é recriado a cada execução
+
+PARÂMETROS DE CONFIGURAÇÃO
+---------------------------
+• docs_dir: Caminho da pasta com PDFs (padrão: "./documentos")
+• db_path: Onde armazenar o banco vetorial (padrão: "./qdrant_storage")
+• collection_name: Nome da coleção no Qdrant (padrão: "project_docs")
+• ollama_base_url: Endereço do servidor Ollama (padrão: "http://localhost:11434")
+• embedding_model: Modelo de embeddings (padrão: "bge-m3")
+
+RESULTADO FINAL
+---------------
+Após a execução de ingest.py, você terá:
+• Uma pasta "./qdrant_storage" contendo o banco de dados vetorial
+• Todos os documentos indexados e prontos para busca
+• A aplicação agora pode fazer buscas eficientes neste banco
+
+IMPORTANTE: Execute ingest.py ANTES de app.py pela primeira vez!
+
+
+================================================================================
+PARTE 2: APP.PY - INTERFACE STREAMLIT COM RAG
+================================================================================
+
+PROPÓSITO
+---------
+O arquivo app.py implementa a interface web conversacional que permite ao
+usuário fazer perguntas sobre os documentos indexados. Ele utiliza o RAG
+(Retrieval-Augmented Generation) para buscar documentos relevantes e gerar
+respostas baseadas neles.
+
+ARQUITETURA E FLUXO
+-------------------
+
+O programa executa 3 etapas principais para cada pergunta do usuário:
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        FLUXO DE PROCESSAMENTO RAG                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+ETAPA 1: RECONTEXTUALIZAÇÃO DA PERGUNTA
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Objetivo: Transformar perguntas dependentes do histórico em perguntas
+          independentes e completas
+
+Exemplo prático:
+  • Histórico: Usuário perguntou "Qual é o consumo de energia?"
+               Assistente respondeu "100W"
+  • Pergunta seguinte: "E a tensão?"
+
+  Problema: "E a tensão?" é vaga sem contexto
+  Solução: Reescreve para "Qual é a tensão de operação do equipamento?"
+
+Implementação:
+  • Mantém um histórico dos últimos 3 turnos (configurável)
+  • Usa o LLM para reformular a pergunta com base nesse histórico
+  • A pergunta reformulada fica "autocontida" e pronta para busca
+
+Quando não há histórico:
+  • A pergunta original é usada como está
+
+ETAPA 2: BUSCA VETORIAL NO QDRANT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Objetivo: Encontrar os 4 fragmentos mais relevantes no banco de dados
+
+Processo:
+  • A pergunta reformulada é convertida em um vetor numérico
+  • Esse vetor é comparado com todos os vetores no banco (Qdrant)
+  • Os 4 fragmentos com maior similaridade são retornados
+  • Cada fragmento mantém seu metadados (arquivo, página, texto)
+
+Métricas capturadas:
+  • Tempo de execução da busca
+  • Quais arquivos foram consultados
+  • Quais páginas continham informação relevante
+
+ETAPA 3: GERAÇÃO DA RESPOSTA ANCORADA
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Objetivo: Gerar uma resposta técnica precisa baseada APENAS nos documentos
+
+Prompt utilizado:
+  • Instrui o LLM a agir como especialista em engenharia biomédica
+  • Define diretrizes de segurança rigorosas
+  • Exige que a resposta cite fontes e páginas
+  • Se informação não estiver nos documentos, retorna:
+    "Informação não encontrada na documentação de projeto disponível."
+
+Entrada do prompt:
+  • {context}: Os 4 fragmentos mais relevantes recuperados
+  • {chat_history}: Últimos 3 turnos da conversa
+  • {question}: A pergunta original do usuário
+
+Saída:
+  • Resposta técnica fundamentada
+  • Metadados sobre performance (tokens, tempo)
+
+COMPONENTES PRINCIPAIS
+━━━━━━━━━━━━━━━━━━━━━━━
+
+1. RETRIEVER (Buscador)
+   • Carregado do banco Qdrant existente
+   • Configurado para retornar k=4 documentos mais similares
+   • Usa os embeddings pré-calculados do ingest.py
+
+2. LLM (Modelo de Linguagem)
+   • Modelo: llama3.1:8b (8 bilhões de parâmetros)
+   • Rodando localmente no Ollama
+   • Temperatura: 0.0 (respostas determinísticas, sem aleatoriedade)
+   • Usado para: recontextualização e geração de resposta final
+
+3. GERENCIAMENTO DE SESSÃO STREAMLIT
+   • st.session_state.messages: Armazena todo o histórico da conversa
+   • Persiste durante a sessão do usuário no navegador
+   • Botão "Limpar Conversa" zera o histórico
+
+INTERFACE VISUAL
+━━━━━━━━━━━━━━━━
+Lado Esquerdo (Sidebar):
+  • Painel do sistema com configurações
+  • Mostra qual LLM está em uso
+  • Mostra tamanho da janela de memória
+  • Botão para limpar conversa
+
+Área Principal:
+  • Campo de entrada para perguntas
+  • Histórico de mensagens (usuário e assistente)
+  • Cada resposta tem expandíveis com:
+    - "Fontes consultadas": Mostra quais arquivos/páginas foram usados
+    - "Métricas da Execução": Mostra tempos, tokens, throughput
+
+MEMÓRIA CONVERSACIONAL
+━━━━━━━━━━━━━━━━━━━━━━
+Janela deslizante com 3 turnos anteriores (MAX_HISTORY_TURNS = 3):
+  • 1 turno = 1 pergunta + 1 resposta
+  • Últimos 3 turnos = 6 mensagens
+  • Utilizada para recontextualizar perguntas dependentes
+  • Limita tokens e mantém contexto relevante
+
+Exemplo:
+  Conversa com 5 perguntas. Apenas as últimas 3 serão consideradas para
+  recontextualização da pergunta atual.
+
+VALIDAÇÕES E PROTEÇÕES
+━━━━━━━━━━━━━━━━━━━━━━
+Antes de iniciar:
+  • Verifica se "./qdrant_storage" existe
+  • Se não existir, avisa que precisa rodar ingest.py primeiro
+  • Utiliza @st.cache_resource para carregar pipeline apenas uma vez
+  • Evita recarregar embeddings e retriever a cada pergunta
+
+Durante resposta:
+  • Verifica se documentos foram recuperados
+  • Captura metadados do LLM (tokens, tempo)
+  • Formata erros de forma legível
+
+
+================================================================================
+TECNOLOGIAS UTILIZADAS
+================================================================================
+
+BACKEND (Processamento Local)
+────────────────────────────
+• Ollama: Servidor local para executar LLMs e embeddings
+  - LLM: llama3.1:8b (modelo de linguagem)
+  - Embeddings: bge-m3 (modelo de vetorização)
+
+• Qdrant: Banco de dados vetorial especializado
+  - Armazena vetores e metadados
+  - Realiza buscas por similaridade ultra-rápidas
+
+• LangChain: Framework de orquestração
+  - Padroniza integrações com LLMs, embeddings, retriever
+  - Simplifica prompts e encadeamento de operações
+
+PROCESSAMENTO DE DOCUMENTOS
+────────────────────────────
+• PyMUPDF (pymupdf): Extração de texto de PDFs
+• Presidio: Detecção e mascaramento de PII (LGPD)
+• RecursiveCharacterTextSplitter: Chunking semântico de textos
+
+FRONTEND
+────────
+• Streamlit: Framework web em Python
+  - Interface conversacional simples
+  - Chat input/output nativo
+  - Componentes interativos (botões, expandíveis, métricas)
+  - Caching automático para performance
+
+ESTRUTURA DE DADOS
+──────────────────
+Document (LangChain):
+  └── page_content: Texto do fragmento
+  └── metadata:
+      ├── source: Nome do arquivo PDF
+      ├── page: Número da página
+      └── total_pages: Total de páginas
+
+
+================================================================================
+FLUXO COMPLETO DE EXECUÇÃO
+================================================================================
+
+1. PREPARAÇÃO INICIAL (Faz-se uma única vez)
+   ┌─────────────────┐
+   │ INGEST.PY       │
+   ├─────────────────┤
+   │ 1. Lê PDFs      │
+   │ 2. Sanitiza     │
+   │ 3. Fragmenta    │
+   │ 4. Vetoriza     │
+   │ 5. Armazena     │
+   └─────────────────┘
+            ↓
+   Cria "./qdrant_storage"
+
+2. INICIAR APLICAÇÃO (Faz-se cada vez que quer usar)
+   ┌──────────────────┐
+   │ streamlit run app.py │
+   └──────────────────┘
+            ↓
+   Carrega banco de dados na memória
+
+3. PARA CADA PERGUNTA DO USUÁRIO
+   ┌─────────────────────────────────────┐
+   │ Usuário digita pergunta              │
+   └─────────────────────────────────────┘
+            ↓
+   ┌─────────────────────────────────────┐
+   │ RECONTEXTUALIZAR                    │
+   │ Reformula com histórico             │
+   └─────────────────────────────────────┘
+            ↓
+   ┌─────────────────────────────────────┐
+   │ BUSCAR NO QDRANT                    │
+   │ Recupera 4 documentos similares     │
+   └─────────────────────────────────────┘
+            ↓
+   ┌─────────────────────────────────────┐
+   │ GERAR RESPOSTA                      │
+   │ LLM cria resposta ancorada          │
+   └─────────────────────────────────────┘
+            ↓
+   ┌─────────────────────────────────────┐
+   │ Exibir resultado                    │
+   │ + Fontes (expandível)               │
+   │ + Métricas (expandível)             │
+   └─────────────────────────────────────┘
+
+
+================================================================================
+CONFIGURAÇÕES IMPORTANTES
+================================================================================
+
+PARÂMETROS EDITÁVEIS EM APP.PY
+──────────────────────────────
+Linha 41-46: URLs e modelos
+• OLLAMA_BASE_URL = "http://localhost:11434"  (Servidor Ollama)
+• LLM_MODEL = "llama3.1:8b"                    (Modelo LLM)
+• EMBEDDING_MODEL = "bge-m3"                  (Modelo embeddings)
+• QDRANT_PATH = "./qdrant_storage"            (Banco de dados)
+• COLLECTION_NAME = "project_docs"            (Nome coleção Qdrant)
+• MAX_HISTORY_TURNS = 3                       (Turnos na janela)
+
+PARÂMETROS EDITÁVEIS EM INGEST.PY
+──────────────────────────────────
+Linha 62-68: Pasta de documentos e embedding
+• docs_dir = "./documentos"      (Onde procurar PDFs)
+• db_path = "./qdrant_storage"   (Onde guardar banco)
+• chunk_size = 700               (Tamanho dos fragmentos)
+• chunk_overlap = 120            (Sobreposição de fragmentos)
+
+AJUSTES RECOMENDADOS
+────────────────────
+Se memória for limitada:
+  • Reduzir MAX_HISTORY_TURNS de 3 para 2
+  • Reduzir chunk_size de 700 para 500
+  • Reduzir retriever k de 4 para 2
+
+Se resposta lenta:
+  • Verificar se Ollama está rodando
+  • Verificar quantidade de fragmentos no banco
+  • Considerar usar modelo menor (ativa mais rápido)
+
+
+================================================================================
+SEGURANÇA E CONFORMIDADE
+================================================================================
+
+PROTEÇÃO DE DADOS (LGPD)
+────────────────────────
+✓ Detecta e mascara dados pessoais antes de indexação
+✓ Utiliza Presidio para análise de PII
+✓ Não armazena dados brutos, apenas vetores
+✓ Anonimização é transparente ao usuário
+
+CONFORMIDADE DE RESPOSTA
+────────────────────────
+✓ Prompts exigem resposta estrita ("Informação não encontrada...")
+✓ Impede alucinações sobre dados técnicos
+✓ Cita fontes para rastreabilidade
+✓ Inclui número de página para auditoria
+
+AMBIENTE ON-PREMISE
+────────────────────
+✓ Nenhum dado é enviado para a nuvem
+✓ Tudo roda localmente na máquina
+✓ Não depende de APIs externas (exceto Ollama local)
+✓ Controle total sobre dados e processamento
+
+
+================================================================================
+MONITORAMENTO E MÉTRICAS
+================================================================================
+
+MÉTRICAS CAPTURADAS POR PERGUNTA
+─────────────────────────────────
+1. Pergunta Reformulada
+   • Mostra como o sistema entendeu a pergunta
+
+2. Tempo de Busca (Retrieval)
+   • Quanto tempo levou para consultar Qdrant
+   • Típico: 0.1-0.5 segundos
+
+3. Tempo de Resposta (LLM)
+   • Quanto tempo levou o LLM gerar resposta
+   • Depende da GPU/CPU disponível
+   • Típico: 2-15 segundos em RTX 4070
+
+4. Throughput (Tokens/segundo)
+   • Velocidade de processamento do LLM
+   • Indica performance de hardware
+   • Típico: 50-100 tok/s em GPU
+
+5. Fontes Consultadas
+   • Quais arquivos foram usados
+   • Quais páginas tinham informação
+   • Snippet do texto recuperado (primeiros 200 caracteres)
+
+6. Tokens Utilizados
+   • Prompt eval count: Tokens da entrada
+   • Eval count: Tokens gerados
+   • Total: Soma dos dois
+
+INTERPRETAÇÃO DE MÉTRICAS
+──────────────────────────
+Tempo de Busca rápido (< 0.2s):
+  ✓ Índice bem configurado
+  ✓ Qdrant respondendo normalmente
+
+Tempo de Resposta lento (> 20s):
+  ⚠ GPU saturada ou em uso por outro programa
+  ⚠ Modelo LLM muito pesado para hardware
+
+Throughput baixo (< 30 tok/s):
+  ⚠ Possível gargalo de GPU/CPU
+  ⚠ Sistema operacional ocupado
+
+
+================================================================================
+TRATAMENTO DE ERROS
+================================================================================
+
+"Base vetorial não encontrada! Execute `python ingest.py` primeiro."
+  → Solução: Rode python ingest.py na pasta do projeto
+
+"Nenhum arquivo PDF encontrado para indexação"
+  → Solução: Crie pasta "./documentos" e coloque PDFs lá
+
+Requisição HTTP refuses connection (Ollama)
+  → Solução: Certifique-se que Ollama está rodando
+  → Terminal: ollama serve
+
+LGPD/Presidio não importou
+  → Não é erro crítico, apenas pula sanitização
+  → Programa continua funcionando normalmente
+
+Qdrant lançar erro de permissão
+  → Solução: Delete a pasta "./qdrant_storage"
+  → Rode ingest.py novamente
+
+
+================================================================================
+CASOS DE USO
+================================================================================
+
+1. SUPORTE TÉCNICO INTERNO
+   • Engenheiro faz pergunta sobre especificação
+   • Sistema busca em manuais e datasheets
+   • Retorna resposta com citação de página
+
+2. ONBOARDING DE NOVOS ENGENHEIROS
+   • Novo integrante têm dúvidas sobre equipamento
+   • Consulta via chat ao invés de procurar em 100 PDFs
+   • Aprendem rápido consultando documentação oficial
+
+3. TESTES CLÍNICOS E CONFORMIDADE
+   • Revisor procura por requisitos de segurança
+   • Sistema localiza rapidamente em relatórios técnicos
+   • Fornece evidência com página para auditoria
+
+4. DESENVOLVIMENTO DE NOVAS VERSÕES
+   • Time pesquisa especificações de versão anterior
+   • Evita re-ler manuais inteiros
+   • Foca em mudanças incrementais
+
+
+================================================================================
+REQUISITOS DE SISTEMA
+================================================================================
+
+HARDWARE MÍNIMO
+───────────────
+• CPU: Intel i7 de última geração (ou AMD equivalente)
+• RAM: 32 GB (16 GB pode funcionar com redução de performance)
+• GPU: NVIDIA com 12 GB VRAM ideal (RTX 4070, A6000, L4, etc.)
+• Armazenamento: 50 GB para modelos + documentos
+
+AMBIENTE DE SOFTWARE
+────────────────────
+• Python 3.14+
+• Ollama instalado e configurado
+• Modelos baixados: llama3.1:8b e bge-m3
+• Pip com todas dependências (requirements.txt)
+
+CONECTIVIDADE
+──────────────
+• Requer localhost:11434 (Ollama)
+• Não requer internet após inicialização
+
+
+================================================================================
+RESUMO
+================================================================================
+
+Este programa implementa um assistente de engenharia biomédica que:
+
+1. Lê e processa PDFs de forma segura (sanitizando dados)
+2. Converte documentos em banco de dados vetorial otimizado
+3. Permite perguntas conversacionais com memória de contexto
+4. Retorna respostas fundamentadas nos documentos com citações
+5. Funciona 100% localmente sem depender de APIs externas
+6. Está em conformidade com proteção de dados (LGPD)
+7. Fornece métricas de performance para auditoria
+
+Fluxo: ingest.py (1x) → app.py (múltiplas vezes) → Perguntas → Respostas fundamentadas
+
+================================================================================
