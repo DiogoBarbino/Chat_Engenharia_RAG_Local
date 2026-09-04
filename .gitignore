@@ -5,6 +5,18 @@
 # Ignorar todo o conteúdo da pasta documentos
 documentos/*
 
-#Arquivos do qdrand_db
+# Arquivos do Qdrant
 qdrant_storage
 qdrant_storage/*
+
+# Arquivos de índice e documentação local
+documents_bm25.json
+
+# Arquivos de documentação local (não incluir no git)
+programa.txt
+HYBRID_SEARCH.md
+setup_check.py
+.env.example
+
+# Cache do Streamlit
+.streamlit/
