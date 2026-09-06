@@ -339,27 +339,31 @@ def main():
                     st.markdown(sources_text)
 
                 with st.expander("⏱️ Métricas da Execução"):
+                    st.markdown("**Pergunta Reformulada:**")
+                    st.markdown(f"> {recontextualized_question}")
+
                     col1, col2, col3 = st.columns(3)
 
                     with col1:
-                        st.metric(
-                            "Pergunta Reformulada",
-                            recontextualized_question[:50] + "..." if len(recontextualized_question) > 50 else recontextualized_question
-                        )
-
-                    with col2:
                         st.metric(
                             "Tempo Total",
                             f"{retrieval_time:.2f}s"
                         )
 
-                    with col3:
+                    with col2:
                         if retrieval_time > 0:
                             throughput = len(response_text.split()) / retrieval_time
                             st.metric(
                                 "Throughput",
                                 f"{throughput:.0f} palavras/s"
                             )
+
+                    with col3:
+                        total_tokens = len(user_input.split()) + len(response_text.split())
+                        st.metric(
+                            "Tokens Utilizados",
+                            f"{total_tokens} tokens"
+                        )
 
             except Exception as e:
                 error_msg = f"❌ Erro ao processar pergunta: {str(e)}"
